@@ -1,0 +1,27 @@
+name: Fetch DGPA Job XML
+
+on:
+  schedule:
+    - cron: '0 23 * * *'   # UTC 23:00 = 台灣時間每天早上 07:00
+  workflow_dispatch:        # 允許在 GitHub 網頁上手動按「Run workflow」測試
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 抓取事求人開放資料 XML
+        run: |
+          mkdir -p data
+          curl -k -sSL "https://web3.dgpa.gov.tw/WANT03FRONT/AP/WANTF00003.aspx?GETJOB=Y" -o data/latest.xml
+          echo "檔案大小:"
+          ls -lh data/latest.xml
+
+      - name: 提交並推送更新
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/latest.xml
+          git diff --staged --quiet || git commit -m "Update job XML $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git push
