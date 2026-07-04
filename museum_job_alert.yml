@@ -1,0 +1,129 @@
+/**
+ * 事求人開放資料 - 美術館/博物館 新職缺通知
+ * 資料來源: 行政院人事行政總處事求人機關徵才資料 (data.gov.tw/dataset/7229)
+ *
+ * 使用方式:
+ * 1. 到 https://script.google.com/ 新增專案,把這份程式碼整個貼進去
+ * 2. 把下面 MAIL_TO 改成你自己的信箱
+ * 3. 執行一次 createDailyTrigger()(會跳出授權視窗,同意即可)
+ * 4. 可以先手動執行一次 checkMuseumJobs() 測試看看有沒有寄信
+ */
+
+// 改用 GitHub 中繼站的 XML 檔案(政府網站擋掉 Google 的 IP,所以由 GitHub Actions 每天先抓好放這裡)
+// 把下面兩個 <你的帳號> <你的repo> 換成你自己建立的 GitHub 帳號與 repo 名稱
+const XML_URL = 'https://raw.githubusercontent.com/<你的帳號>/<你的repo>/main/data/latest.xml';
+const KEYWORDS = ['美術館', '博物館']; // 想加其他機關關鍵字可以加在這裡,例如 '文化局'
+const MAIL_TO = 'you@example.com';    // <-- 改成你要收信的信箱
+const PROP_KEY = 'SEEN_JOB_IDS';
+
+function checkMuseumJobs() {
+  const resp = UrlFetchApp.fetch(XML_URL, {
+    muteHttpExceptions: true,
+    validateHttpsCertificates: false, // 此政府網站 SSL 憑證鏈結設定有問題,需關閉驗證才能連線
+    followRedirects: true
+  });
+  const code = resp.getResponseCode();
+  if (code !== 200) {
+    Logger.log('抓取失敗,HTTP狀態碼: ' + code);
+    return;
+  }
+
+  const xmlText = resp.getContentText();
+  const document = XmlService.parse(xmlText);
+  const root = document.getRootElement();
+  const rows = root.getChildren('ROW');
+
+  const matched = [];
+  rows.forEach(row => {
+    const orgName = getText(row, 'ORG_NAME');
+    if (!orgName) return;
+    const isMatch = KEYWORDS.some(k => orgName.indexOf(k) !== -1);
+    if (isMatch) {
+      matched.push({
+        id: buildId(row),
+        orgName: orgName,
+        title: getText(row, 'TITLE'),
+        sysnam: getText(row, 'SYSNAM'),
+        rank: getText(row, 'RANK'),
+        num: getText(row, 'NUMBER_OF'),
+        dateFrom: formatDate(getText(row, 'DATE_FROM')),
+        dateTo: formatDate(getText(row, 'DATE_TO')),
+        workAddr: getText(row, 'WORK_ADDRESS'),
+        contact: getText(row, 'CONTACT_METHOD'),
+        viewUrl: getText(row, 'VIEW_URL')
+      });
+    }
+  });
+
+  // 比對哪些是「之前沒通知過」的新職缺
+  const props = PropertiesService.getScriptProperties();
+  const seenIds = JSON.parse(props.getProperty(PROP_KEY) || '[]');
+  const seenSet = new Set(seenIds);
+  const newJobs = matched.filter(j => !seenSet.has(j.id));
+
+  if (newJobs.length > 0) {
+    sendEmail(newJobs);
+  }
+
+  // 更新已通知清單(以目前仍在事求人上的職缺為準,避免清單無限成長)
+  props.setProperty(PROP_KEY, JSON.stringify(matched.map(j => j.id)));
+
+  Logger.log('共比對 ' + rows.length + ' 筆職缺,符合關鍵字 ' + matched.length +
+             ' 筆,其中新職缺 ' + newJobs.length + ' 筆');
+}
+
+function getText(row, tagName) {
+  const el = row.getChild(tagName);
+  return el ? el.getText().trim() : '';
+}
+
+// 該資料沒有提供職缺流水號,用機關+職稱+起訖日期組成唯一值來判斷是否為新職缺
+function buildId(row) {
+  return [
+    getText(row, 'ORG_NAME'),
+    getText(row, 'TITLE'),
+    getText(row, 'DATE_FROM'),
+    getText(row, 'DATE_TO')
+  ].join('|');
+}
+
+// 民國年 YYYMMDD -> 西元 YYYY/MM/DD
+function formatDate(s) {
+  if (!s || s.length < 7) return s;
+  const y = parseInt(s.substring(0, 3), 10) + 1911;
+  const m = s.substring(3, 5);
+  const d = s.substring(5, 7);
+  return y + '/' + m + '/' + d;
+}
+
+function sendEmail(jobs) {
+  const today = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy/MM/dd');
+  const subject = '【事求人】美術館/博物館 新職缺通知 (' + jobs.length + ' 筆) - ' + today;
+
+  let body = '今天新增以下符合「美術館/博物館」關鍵字的職缺:\n\n';
+  jobs.forEach((j, i) => {
+    body += (i + 1) + '. ' + j.orgName + ' - ' + j.title + '\n';
+    body += '   職系:' + j.sysnam + '　官職等:' + j.rank + '　名額:' + j.num + '\n';
+    body += '   期間:' + j.dateFrom + ' ~ ' + j.dateTo + '\n';
+    if (j.workAddr) body += '   工作地點:' + j.workAddr + '\n';
+    if (j.contact) body += '   聯絡方式:' + j.contact + '\n';
+    if (j.viewUrl) body += '   詳細資料:' + j.viewUrl.replace('http://', 'https://') + '\n';
+    body += '\n';
+  });
+  body += '\n資料來源:行政院人事行政總處事求人開放資料 (https://data.gov.tw/dataset/7229)';
+
+  MailApp.sendEmail(MAIL_TO, subject, body);
+}
+
+// 只需執行一次,設定每天早上 8 點自動檢查
+function createDailyTrigger() {
+  ScriptApp.getProjectTriggers().forEach(t => {
+    if (t.getHandlerFunction() === 'checkMuseumJobs') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('checkMuseumJobs')
+    .timeBased()
+    .everyDays(1)
+    .atHour(8)
+    .create();
+  Logger.log('已設定每日 08:00 自動執行');
+}
